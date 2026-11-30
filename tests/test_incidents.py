@@ -96,6 +96,37 @@ class IncidentReportingTests(unittest.IsolatedAsyncioTestCase):
         self.send.assert_not_called()
         self.summary.assert_not_called()
 
+    async def test_fallback_report_keeps_bounded_sanitized_exception_causes(self):
+        self.status()
+        self.summary.side_effect = TimeoutError
+        self.record(stage="worker", exception="ExceptionGroup", code="timeout", tool=None,
+                    frames=["relay/broker.py:1004:__aexit__"], causes=[
+                        {"exception": "ReadTimeout", "code": "timeout",
+                         "frames": ["/private/provider.py:12:read"],
+                         "detail": "PRIVATE provider response", "context": {"symbol": "TSLA"}},
+                        {"exception": "McpError", "code": "timeout", "tool": "get_option_orders",
+                         "frames": ["relay/broker.py:1186:_call_tool"]},
+                        *[{"exception": "RuntimeError"}] * 6,
+                        {"exception": "ValueError"},
+                    ])
+        self.clock += 8
+        await self.reporter.poll()
+        payload = self.send.call_args.args[1]
+        facts = payload["diagnostic"]
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["summary_source"], "diagnostic_fallback")
+        self.assertIn("exception causes", payload["next_check"])
+        self.assertEqual(facts["source_location"], "relay/broker.py:1186:_call_tool")
+        self.assertEqual(self.summary.call_args.args[1], facts)
+        self.assertEqual(facts["causes"], [
+            {"exception": "ReadTimeout", "code": "timeout"},
+            {"exception": "McpError", "code": "timeout", "tool": "get_option_orders",
+             "source_location": "relay/broker.py:1186:_call_tool"},
+            *[{"exception": "RuntimeError"}] * 6,
+        ])
+        for private in ("TSLA", "PRIVATE", "/private/", "context"):
+            self.assertNotIn(private, json.dumps(payload))
+
     async def test_codex_discovers_auth_required_and_does_not_use_fallback(self):
         self.status()
         self.record()

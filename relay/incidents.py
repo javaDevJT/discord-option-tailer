@@ -104,6 +104,13 @@ def _tail_lines(path):
         return ()
 
 
+def _failure_facts(diagnostic):
+    facts = {key: diagnostic[key] for key in SAFE_DIAGNOSTIC_FIELDS if diagnostic.get(key)}
+    if diagnostic.get("frames"):
+        facts["source_location"] = diagnostic["frames"][-1]
+    return facts
+
+
 def _diagnostics(path, start, now):
     """Scan only the active bounded tail and one adjacent rotation."""
     for file in (path, path.with_suffix(path.suffix + ".1")):
@@ -129,11 +136,12 @@ def _diagnostics(path, start, now):
                 continue
             if not diagnostic.get("id") or not diagnostic.get("code"):
                 continue
-            facts = {"kind": "execution_failure", "diagnostic_id": diagnostic["id"], "observed_at": record["at"]}
-            for key in SAFE_DIAGNOSTIC_FIELDS:
-                value = diagnostic.get(key)
-                if value:
-                    facts[key] = value
+            facts = _failure_facts(diagnostic) | {
+                "kind": "execution_failure", "diagnostic_id": diagnostic["id"], "observed_at": record["at"],
+            }
+            causes = [cause for item in details[1:] if (cause := _failure_facts(item))]
+            if causes:
+                facts["causes"] = causes
             leaf = next((item for item in reversed(details) if item.get("frames")), None)
             if leaf:
                 facts["source_location"] = leaf["frames"][-1]
@@ -227,9 +235,12 @@ def _fallback(facts):
         }
     component = facts.get("tool") or facts.get("broker_operation")
     operation = f" while calling {component}" if component else ""
+    next_check = "Inspect the reported source location and compare the failing operation with the deployed revision."
+    if facts.get("causes"):
+        next_check = "Inspect the reported exception causes and compare their source locations with the deployed revision."
     return {
         "summary": f"The relay recorded {facts['code']} during {facts.get('stage', 'execution')}{operation}.",
-        "next_check": "Inspect the reported source location and compare the failing operation with the deployed revision.",
+        "next_check": next_check,
     }
 
 
