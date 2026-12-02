@@ -14,7 +14,7 @@
   "prConcurrentLimit": 2,
   "prHourlyLimit": 1,
   "commitHourlyLimit": 2,
-  "minimumReleaseAge": "3 days",
+  "minimumReleaseAge": "1 day",
   "platformAutomerge": false,
   "automergeType": "pr",
   "automergeStrategy": "squash",
