@@ -273,7 +273,7 @@ class ContainerSecurityTests(unittest.TestCase):
         self.assertIn("github.repository == 'javaDevJT/discord-option-tailer'", build)
         self.assertIn("github.ref == 'refs/heads/main'", build)
         self.assertIn("github.event_name != 'pull_request_target'", build)
-        self.assertIn("    runs-on: truenas-discord-option-tailer-storage-11g\n", build)
+        self.assertIn("    runs-on: truenas-discord-option-tailer-storage-24g\n", build)
         self.assertIn("      packages: read\n", build)
         self.assertNotIn("packages: write", build)
         self.assertIn("    needs: [test, build]\n", publication_job)
