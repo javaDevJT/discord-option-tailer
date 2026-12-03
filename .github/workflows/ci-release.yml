@@ -101,7 +101,8 @@ jobs:
       github.repository == 'javaDevJT/discord-option-tailer' &&
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request_target'
-    runs-on: truenas-discord-option-tailer-storage-11g
+    # The candidate image, BuildKit cache and scanner files coexist on this worker.
+    runs-on: truenas-discord-option-tailer-storage-24g
     permissions:
       contents: read
       packages: read
