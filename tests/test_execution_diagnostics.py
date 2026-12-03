@@ -223,6 +223,38 @@ class ExecutionDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             await broker.call("search", {"query": "QQQ"})
         self.assertEqual(provider_error._relay_failure["tool"], "search")
 
+    async def test_order_list_sdk_validation_keeps_redacted_schema_location(self):
+        import jsonschema
+
+        async def rejected(*args, **kwargs):
+            try:
+                raise jsonschema.ValidationError(
+                    "private broker response", path=["data", "orders", 23, "private-key"],
+                    validator="required", validator_value=["agent_initiated"], instance={},
+                )
+            except jsonschema.ValidationError:
+                raise RuntimeError("private SDK response")
+
+        broker = RobinhoodMCP({})
+        broker.session = SimpleNamespace(call_tool=AsyncMock(side_effect=rejected))
+        with self.assertRaises(RuntimeError) as caught:
+            await broker._call_tool("get_option_orders", {})
+        diagnostic = caught.exception._relay_failure
+        self.assertEqual(diagnostic, {
+            "tool": "get_option_orders", "code": "schema_incompatible", "schema_check": "response",
+            "schema_reason": "response_invalid", "schema_rule": "required",
+            "schema_path": "data/orders/[]/?/agent_initiated",
+        })
+
+    async def test_order_pages_reject_null_rows_instead_of_hiding_orders(self):
+        from relay.broker import RobinhoodBroker
+
+        broker = RobinhoodBroker({"robinhood": {"account_number": "fixture-account"}})
+        broker._data = AsyncMock(return_value={"orders": [None], "next": None})
+        with self.assertRaisesRegex(BrokerError, "non-object option order") as caught:
+            await broker._pages("get_option_orders", {}, "orders")
+        self.assertEqual(caught.exception._relay_failure["schema_reason"], "response_invalid")
+
     def test_dashboard_projects_only_allowlisted_diagnostic_fields(self):
         projected = _project_decision({
             "execution_diagnostic": {

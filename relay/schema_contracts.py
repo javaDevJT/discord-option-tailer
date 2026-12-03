@@ -39,6 +39,36 @@ def supported_contracts():
     return json.loads(Path(__file__).with_name("schema-contracts.json").read_text())["tools"]
 
 
+@lru_cache(maxsize=1)
+def order_schema_fields():
+    """Only local, reviewed order property names may enter diagnostics."""
+    def properties(node):
+        if isinstance(node, dict):
+            yield from node.get("properties", {})
+            for child in node.values():
+                yield from properties(child)
+        elif isinstance(node, list):
+            for child in node:
+                yield from properties(child)
+
+    fields = {"agent_initiated"}  # Reviewed October 14 order catalog.
+    for profile in supported_contracts()["get_option_orders"]:
+        fields.update(properties(profile["outputSchema"]))
+    return frozenset(fields)
+
+
+def order_validation_fields(error):
+    fields = order_schema_fields()
+    path = ["[]" if type(part) is int else part if isinstance(part, str) and part in fields else "?"
+            for part in list(error.absolute_path)[:12]]
+    if error.validator == "required" and isinstance(error.instance, dict) and isinstance(error.validator_value, list):
+        missing = next((name for name in error.validator_value
+                        if isinstance(name, str) and name not in error.instance), None)
+        if missing is not None and len(path) < 12:
+            path.append(missing if missing in fields else "?")
+    return {"schema_rule": error.validator, "schema_path": "/".join(path) if path else "/"}
+
+
 def pagination_description(tool):
     if tool.get("name") not in PAGINATED_TOOLS:
         return None

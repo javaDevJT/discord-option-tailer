@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .schema_contracts import order_schema_fields
+
 
 _FAILURE_STAGES = frozenset({
     "execution", "planning", "snapshot", "quote", "contract_resolution",
@@ -55,6 +57,9 @@ _FAILURE_CODES = frozenset({
 })
 _SCHEMA_CHECKS = frozenset({"catalog", "arguments", "response"})
 _SCHEMA_REASONS = frozenset({"missing_tool", "contract_changed", "arguments_invalid", "response_invalid"})
+_SCHEMA_RULES = frozenset({"required", "type", "enum", "const", "format", "pattern", "additionalProperties",
+                           "anyOf", "oneOf", "allOf", "minimum", "maximum", "minItems", "maxItems",
+                           "minLength", "maxLength", "uniqueItems"})
 _EXECUTION_CHECKS = frozenset({
     "dispatch_intent", "signal_freshness", "origin_evidence", "source_consistency",
     "execution_mode", "kill_switch", "entry_window", "prepared_watch", "quote_age",
@@ -226,7 +231,7 @@ def annotate_failure(error, **fields):
         for key, value in fields.items():
             if key in allowed and isinstance(value, str) and value in allowed[key]:
                 details.setdefault(key, value)
-        for key in ("schema_check", "schema_reason", "schema_digest"):
+        for key in ("schema_check", "schema_reason", "schema_digest", "schema_rule", "schema_path"):
             projected = project_execution_diagnostic({key: fields.get(key)})
             if key in projected:
                 details.setdefault(key, projected[key])
@@ -268,6 +273,15 @@ def project_execution_diagnostic(value):
                 result[key] = item[key]
         if isinstance(item.get("schema_digest"), str) and re.fullmatch(r"[a-f0-9]{64}", item["schema_digest"]):
             result["schema_digest"] = item["schema_digest"]
+        if isinstance(item.get("schema_rule"), str) and item["schema_rule"] in _SCHEMA_RULES:
+            result["schema_rule"] = item["schema_rule"]
+        path = item.get("schema_path")
+        if isinstance(path, str) and len(path) <= 256:
+            parts = path.split("/")
+            if path == "/" or len(parts) <= 12 and all(
+                part in {"[]", "?"} or part in order_schema_fields() for part in parts
+            ):
+                result["schema_path"] = path
         frames = item.get("frames", [])
         if isinstance(frames, list):
             result["frames"] = [frame for frame in frames[:16] if isinstance(frame, str) and re.fullmatch(

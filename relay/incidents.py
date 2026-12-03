@@ -52,7 +52,8 @@ SUMMARY_PROMPT = (
     "The input contains only diagnostic metadata. Do not invent facts, credentials, URLs, "
     "commands, or instructions to trade, deploy, or modify any system."
 )
-SAFE_DIAGNOSTIC_FIELDS = ("stage", "code", "exception", "broker_operation", "tool", "check", "schema_check", "schema_reason")
+SAFE_DIAGNOSTIC_FIELDS = ("stage", "code", "exception", "broker_operation", "tool", "check", "schema_check",
+                          "schema_reason", "schema_rule", "schema_path")
 DIAGNOSTIC_PREFIX = b" Execution diagnostic "
 
 
