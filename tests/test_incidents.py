@@ -104,7 +104,8 @@ class IncidentReportingTests(unittest.IsolatedAsyncioTestCase):
                         {"exception": "ReadTimeout", "code": "timeout",
                          "frames": ["/private/provider.py:12:read"],
                          "detail": "PRIVATE provider response", "context": {"symbol": "TSLA"}},
-                        {"exception": "McpError", "code": "timeout", "tool": "get_option_orders",
+                        {"exception": "McpError", "code": "schema_incompatible", "tool": "get_option_orders",
+                         "schema_rule": "required", "schema_path": "data/orders/[]/agent_initiated",
                          "frames": ["relay/broker.py:1186:_call_tool"]},
                         *[{"exception": "RuntimeError"}] * 6,
                         {"exception": "ValueError"},
@@ -120,7 +121,8 @@ class IncidentReportingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.summary.call_args.args[1], facts)
         self.assertEqual(facts["causes"], [
             {"exception": "ReadTimeout", "code": "timeout"},
-            {"exception": "McpError", "code": "timeout", "tool": "get_option_orders",
+            {"exception": "McpError", "code": "schema_incompatible", "tool": "get_option_orders",
+             "schema_rule": "required", "schema_path": "data/orders/[]/agent_initiated",
              "source_location": "relay/broker.py:1186:_call_tool"},
             *[{"exception": "RuntimeError"}] * 6,
         ])

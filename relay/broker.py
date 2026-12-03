@@ -30,7 +30,7 @@ import uuid
 import weakref
 
 from .status import annotate_failure, failure_detail, failure_stage, publish_status
-from .schema_contracts import cursor_mode, schema_problem
+from .schema_contracts import cursor_mode, order_validation_fields, schema_problem
 
 
 ROBINHOOD_ENDPOINT = "https://agent.robinhood.com/mcp/trading"
@@ -1085,8 +1085,10 @@ class RobinhoodMCP:
                 except OSError:
                     pass
 
-    def _schema_failure(self, error, name, tool, *, check, reason):
+    def _schema_failure(self, error, name, tool, *, check, reason, validation=None):
         fields = {"tool": name, "code": "schema_incompatible", "schema_check": check, "schema_reason": reason}
+        if name == "get_option_orders" and validation is not None:
+            fields.update(order_validation_fields(validation))
         if isinstance(tool, dict):
             try:
                 fields["schema_digest"] = self._schema_digest(tool)
@@ -1191,6 +1193,12 @@ class RobinhoodMCP:
             if _rate_limited(exc):
                 await budget.rate_limited(exc)
             _annotate_failure_safely(exc, tool=name)
+            if name == "get_option_orders" and type(exc) is RuntimeError:
+                from jsonschema import ValidationError
+                validation = exc.__cause__ or exc.__context__
+                if isinstance(validation, ValidationError):
+                    self._schema_failure(exc, name, self.catalog.get(name), check="response",
+                                         reason="response_invalid", validation=validation)
             self._connection_failed(exc)
             raise
         if _rate_limited(result):
@@ -1606,7 +1614,8 @@ class RobinhoodBroker(RobinhoodMCP):
             jsonschema.validate(result.structuredContent, tool["outputSchema"])
         except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
             error = BrokerError("Robinhood response does not match the qualified schema")
-            self._schema_failure(error, name, tool, check="response", reason="response_invalid")
+            self._schema_failure(error, name, tool, check="response", reason="response_invalid",
+                                 validation=exc if isinstance(exc, jsonschema.ValidationError) else None)
             raise error from exc
         return result.structuredContent["data"]
 
@@ -1617,6 +1626,10 @@ class RobinhoodBroker(RobinhoodMCP):
             page = data.get(key)
             if page is not None and not isinstance(page, list):
                 raise BrokerError("Unexpected broker result page")
+            if name == "get_option_orders" and any(not isinstance(row, dict) for row in page or []):
+                error = BrokerError("Robinhood returned a non-object option order")
+                self._schema_failure(error, name, self.catalog.get(name), check="response", reason="response_invalid")
+                raise error
             rows.extend(page or [])
             cursor = data.get("next")
             if not cursor:
