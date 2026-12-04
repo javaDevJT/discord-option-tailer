@@ -119,9 +119,10 @@ RUN --mount=type=bind,source=.,target=/src,readonly \
     && chown -R root:root /app /opt/relay-docker
 
 ARG QB_SOURCE_COMMIT=unknown
-RUN --network=none /opt/venv/bin/python /app/docker/check-codex-cli.py
-RUN --network=none /opt/venv/bin/python /app/docker/check-browser-runtime.py
-RUN --network=none RELAY_OTEL_ENABLED=0 /opt/venv/bin/python /app/docker/check-collector.py
+# Keep the offline checks in one snapshot for BuildKit's native snapshotter.
+RUN --network=none /opt/venv/bin/python /app/docker/check-codex-cli.py \
+    && /opt/venv/bin/python /app/docker/check-browser-runtime.py \
+    && RELAY_OTEL_ENABLED=0 /opt/venv/bin/python /app/docker/check-collector.py
 ENV QB_SOURCE_COMMIT=${QB_SOURCE_COMMIT} \
     RELAY_SOURCE_REVISION=${QB_SOURCE_COMMIT} \
     RELAY_CODEX_VERSION=${CODEX_VERSION}
