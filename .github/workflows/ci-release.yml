@@ -102,7 +102,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request_target'
     # The candidate image, BuildKit cache and scanner files coexist on this worker.
-    runs-on: truenas-discord-option-tailer-storage-24g
+    runs-on: truenas-discord-option-tailer-storage-40g
     permissions:
       contents: read
       packages: read
