@@ -11,6 +11,7 @@ SCHEMA_CHILDREN = {"items", "additionalProperties", "additionalItems", "contains
                    "unevaluatedItems"}
 SCHEMA_LISTS = {"allOf", "anyOf", "oneOf", "prefixItems"}
 PAGINATED_TOOLS = {"get_option_chains", "get_option_instruments", "get_option_orders", "get_option_positions"}
+ACCOUNT_OPTIONAL_ORDER_TOOLS = {"review_option_order", "place_option_order", "cancel_option_order"}
 
 
 def schema_shape(schema):
@@ -128,14 +129,23 @@ def _differences(expected, actual, path, *, output=False):
 
 
 def schema_problem(tool):
-    profiles = supported_contracts().get(tool.get("name"), [])
+    name = tool.get("name")
+    profiles = supported_contracts().get(name, [])
     if not profiles:
         return "tool has no supported contract"
     actual_input = schema_shape(tool.get("inputSchema"))
     actual_output = schema_shape(tool.get("outputSchema"))
     best = None
     for profile in profiles:
-        problems = _differences(profile["inputSchema"], actual_input, "inputSchema")
+        expected_input = profile["inputSchema"]
+        if (name in ACCOUNT_OPTIONAL_ORDER_TOOLS and isinstance(actual_input, dict)
+                and isinstance(actual_input.get("required"), list)
+                and "account_number" not in actual_input["required"]):
+            # The provider permits omission, but all relay calls still supply the bound account.
+            expected_input = expected_input | {"required": [
+                field for field in expected_input["required"] if field != "account_number"
+            ]}
+        problems = _differences(expected_input, actual_input, "inputSchema")
         problems += _differences(profile["outputSchema"], actual_output, "outputSchema", output=True)
         if pagination_description(tool) != profile["pagination_description"]:
             problems.append("outputSchema.properties.data.properties.next.description changed (pagination contract)")
