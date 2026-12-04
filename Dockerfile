@@ -2,7 +2,7 @@ FROM golang:1.27.3-bookworm@sha256:05237276236793ebedaf0b87dab86add9ec9adc66ebef
 ENV GOTOOLCHAIN=local GOMAXPROCS=4
 RUN --mount=type=cache,target=/go/pkg/mod,id=relay-collector-modules \
     --mount=type=cache,target=/root/.cache/go-build,id=relay-collector-build \
-    go install -p=4 go.opentelemetry.io/collector/cmd/builder@v0.163.0
+    go install -p=4 go.opentelemetry.io/collector/cmd/builder@v0.165.0
 COPY docker/collector-builder.yaml /tmp/collector-builder.yaml
 RUN --mount=type=cache,target=/go/pkg/mod,id=relay-collector-modules \
     --mount=type=cache,target=/root/.cache/go-build,id=relay-collector-build \

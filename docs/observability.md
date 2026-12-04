@@ -15,13 +15,15 @@ HTTPS to `https://openwoof.javadevjt.tech`, appending `/v1/traces`, `/v1/metrics
 and `/v1/logs`. A file-backed bearer authenticator supplies one Authorization
 header; it is not combined with an API-key header or browser credentials.
 
-The Collector uses the enabled components from the official **0.163.2**
-distribution: component modules **0.163.0** and configuration providers **1.69.0**,
+The Collector uses the enabled components from the official **0.165.0**
+distribution: component modules **0.165.0** and configuration providers **1.71.0**,
 pinned in [the builder manifest](../docker/collector-builder.yaml). The official
-builder **0.163.0** compiles it with checksum-pinned Go **1.27.3**. Before
+builder **0.165.0** compiles it with checksum-pinned Go **1.27.3**. Before
 pruning unused dependencies, the build requests the patched versions of
 [`go-jose/v4` **4.1.6**](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q)
 and [`golang.org/x/net` **0.62.0**](https://pkg.go.dev/vuln/GO-2026-6860).
+The Collector release includes `configgrpc` and `confighttp` **1.71.0**, which
+fix [GHSA-vf52-ppm4-c35w](https://github.com/advisories/GHSA-vf52-ppm4-c35w).
 All configured receivers, processors, extensions and exporters remain enabled,
 and the image build validates the
 complete production configuration. Python SDK/exporter **1.45.1** and
@@ -212,6 +214,6 @@ separate from later passing evidence. Private release evidence is excluded under
 
 - [Python instrumentation](https://opentelemetry.io/docs/languages/python/instrumentation/)
 - [Python exporters and metric temporality](https://opentelemetry.io/docs/languages/python/exporters/)
-- [Collector bearer-token file authentication](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/extension/bearertokenauthextension)
-- [Collector filelog receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/receiver/filelogreceiver)
+- [Collector bearer-token file authentication](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.165.0/extension/bearertokenauthextension)
+- [Collector filelog receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.165.0/receiver/filelogreceiver)
 - [Supervisor process-output events](https://supervisord.org/events.html)
