@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from relay.broker import BrokerError, RobinhoodBroker, SCHEMA_PINS
+from relay.schema_contracts import supported_contracts
 from relay.status import execution_failure, project_execution_diagnostic
 
 
@@ -200,6 +201,26 @@ class SchemaQualificationChecks(unittest.IsolatedAsyncioTestCase):
                 result.structuredContent["data"]["accounts"] = "invalid account list"
                 with self.assertRaisesRegex(BrokerError, "response does not match"):
                     await self.broker._data("get_accounts", {})
+
+    def test_order_catalog_allows_only_the_bound_account_to_become_optional(self):
+        for name in ("review_option_order", "place_option_order", "cancel_option_order"):
+            with self.subTest(tool=name):
+                tool = copy.deepcopy(supported_contracts()[name][0]) | {"name": name}
+                self.broker.catalog[name] = tool
+                schema = tool["inputSchema"]
+                schema["required"].remove("account_number")
+                self.assertIs(self.broker._qualified(name), tool)
+
+                field = schema["properties"].pop("account_number")
+                with self.assertRaisesRegex(BrokerError, "account_number"):
+                    self.broker._qualified(name)
+                schema["properties"]["account_number"] = field | {"type": "integer"}
+                with self.assertRaisesRegex(BrokerError, "account_number"):
+                    self.broker._qualified(name)
+                schema["properties"]["account_number"] = field
+                schema["required"].pop()
+                with self.assertRaisesRegex(BrokerError, "required"):
+                    self.broker._qualified(name)
 
     async def test_20261014_option_schemas_qualify_and_validate_additions(self):
         schemas = json.loads((Path(__file__).parent / "fixtures/robinhood-option-schemas-20261014.json").read_text())

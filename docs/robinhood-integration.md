@@ -43,6 +43,8 @@ The option-order schemas observed on October 14 add an optional `agent_initiated
 
 Order-list response validation failures record a schema rule and a path when available, including failures raised by the MCP client before the broker adapter receives a result. The path contains only reviewed field names, with array indices and unknown keys replaced by placeholders. These diagnostics are included in incident alerts. A non-object order row invalidates the read because the relay cannot establish whether it represents a working order.
 
+The December 4 catalog made `account_number` optional for option order review, placement, and cancellation. The relay accepts this required-list change while qualifying the account property and the rest of each schema. It still sends the explicitly bound account in every review, placement, and cancellation request.
+
 Schema failures retain a safe schema digest, a `catalog`, `arguments` or `response` check, and a fixed reason code in message diagnostics and logs. Rejected catalog metadata is also archived once per tool/digest under private `robinhood-schema-rejections/` beside the OAuth store, preserving the original contract after later discovery updates the current cache. Archive files are owner-readable and contain only schema metadata; account responses, requests, tokens and exception text are excluded. An archive failure never replaces the original broker failure.
 
 Account equity uses the portfolio total, not only the stock/ETF component. Spendable funds are constrained by reported and unleveraged buying power. Account snapshot age starts at the beginning of its fetch; option quotes use the provider's timestamp. Session gating uses the installed exchange calendar and conservatively stops at 16:00 New York time.
