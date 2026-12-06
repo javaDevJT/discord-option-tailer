@@ -173,8 +173,9 @@ class ContainerSecurityTests(unittest.TestCase):
                 archive.write(b"changed during scan")
         if env.get("FAKE_SNAPSHOT_MUTATE") == "true":
             snapshot = self.report / "scan-snapshot.oci.tar"
-            with snapshot.open("ab") as archive:
-                archive.write(b"changed during scan")
+            replacement = snapshot.with_suffix(".changed")
+            replacement.write_bytes(snapshot.read_bytes() + b"changed during scan")
+            replacement.replace(snapshot)
         return self.run_action("seal", success=success, env=env)
 
     def publish(self, *, success: bool = True) -> subprocess.CompletedProcess[str]:
