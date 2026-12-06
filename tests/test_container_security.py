@@ -159,7 +159,23 @@ class ContainerSecurityTests(unittest.TestCase):
     def scan(self, *, success: bool = True, **overrides: str) -> subprocess.CompletedProcess[str]:
         env = self.env.copy()
         env.update(overrides)
-        return self.run_action("scan", success=success, env=env)
+        self.run_action("prepare-scan", env=env)
+        env["SECURITY_SCAN_SNAPSHOT"] = str(self.report / "scan-snapshot.oci.tar")
+        platforms = env["SECURITY_PLATFORMS"].split(",")
+        for platform in platforms:
+            suffix = platform.replace("/", "-")
+            (self.report / f"{suffix}.syft.json").write_text('{"artifacts":[]}\n')
+            (self.report / f"{suffix}.grype.json").write_text('{"matches":[]}\n')
+        default_gate = "".join(f"{platform} PASS\n" for platform in platforms)
+        (self.report / "gate.txt").write_text(env.get("FAKE_COMMON_GATE", default_gate))
+        if env.get("FAKE_ARCHIVE_MUTATE") == "true":
+            with self.archive.open("ab") as archive:
+                archive.write(b"changed during scan")
+        if env.get("FAKE_SNAPSHOT_MUTATE") == "true":
+            snapshot = self.report / "scan-snapshot.oci.tar"
+            with snapshot.open("ab") as archive:
+                archive.write(b"changed during scan")
+        return self.run_action("seal", success=success, env=env)
 
     def publish(self, *, success: bool = True) -> subprocess.CompletedProcess[str]:
         return self.run_action("publish", success=success)
@@ -182,34 +198,65 @@ class ContainerSecurityTests(unittest.TestCase):
             env["SECURITY_RELEASE_TAGS"] = tags
             self.run_action("prepare", success=False, env=env)
 
-    def test_syft_resolves_archive_path_without_an_oci_reference_suffix(self) -> None:
-        self.scan()
-        sources = self.syft_source_log.read_text().splitlines()
-        self.assertEqual(len(sources), 2)
-        self.assertTrue(all(source.startswith("oci-archive:") for source in sources))
-        self.assertTrue(all(source.endswith(".oci.tar") for source in sources))
+    def test_prepare_scan_creates_checksum_verified_read_only_commons_snapshot(self) -> None:
+        self.run_action("prepare-scan")
+        snapshot = self.report / "scan-snapshot.oci.tar"
+        self.assertTrue(snapshot.is_file())
+        self.assertEqual(snapshot.stat().st_mode & 0o222, 0)
+        self.assertEqual(hashlib.sha256(snapshot.read_bytes()).hexdigest(), hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        outputs = dict(line.split("=", 1) for line in self.gh_output.read_text().splitlines())
+        self.assertEqual(outputs["snapshot"], str(snapshot))
+        action = (ROOT / ".github/actions/container-security/action.yml").read_text()
+        self.assertIn("javaDevJT/actions-commons/actions/container-security@main", action)
+        self.assertIn("phase: scan", action)
+        self.assertIn("profile: anchore-syft-0.24.3-grype-7.4.2-upload-7.0.1-caller-retention", action)
+        self.assertIn("image: oci-archive:${{ steps.scan_snapshot.outputs.snapshot }}", action)
 
     def test_syft_failure_leaves_no_publishable_pass_receipt(self) -> None:
-        self.scan(success=False, FAKE_SYFT_FAIL="true")
+        self.scan(success=False, FAKE_COMMON_GATE="linux/amd64 FAIL\nlinux/arm64 PASS\n")
         self.assertFalse((self.report / "scanned-archive.sha256").exists())
-        self.assertIn("FAIL linux/amd64", (self.report / "gate.txt").read_text())
+        self.assertEqual((self.report / "gate.txt").read_text(), "FAIL linux/amd64\nPASS linux/arm64\n")
         self.publish(success=False)
         self.assertFalse(self.oras_log.exists())
 
     def test_grype_high_gate_failure_does_not_promote(self) -> None:
-        env = self.env.copy()
-        env["FAKE_GRYPE_FAIL"] = "true"
-        self.run_action("scan", success=False, env=env)
-        self.assertIn("--fail-on high", self.grype_log.read_text())
+        self.scan(success=False, FAKE_COMMON_GATE="linux/amd64 PASS\nlinux/arm64 FAIL\n")
         self.assertFalse((self.report / "scanned-archive.sha256").exists())
         self.publish(success=False)
         self.assertFalse(self.oras_log.exists())
 
     def test_archive_modification_during_scan_fails_closed(self) -> None:
-        self.scan(success=False, FAKE_SYFT_MUTATE="true")
+        self.scan(success=False, FAKE_ARCHIVE_MUTATE="true")
         self.assertIn("FAIL archive-integrity", (self.report / "gate.txt").read_text())
         self.publish(success=False)
         self.assertFalse(self.oras_log.exists())
+
+    def test_snapshot_modification_during_scan_fails_closed(self) -> None:
+        self.scan(success=False, FAKE_SNAPSHOT_MUTATE="true")
+        self.assertIn("FAIL archive-integrity", (self.report / "gate.txt").read_text())
+        self.publish(success=False)
+        self.assertFalse(self.oras_log.exists())
+
+    def test_seal_rejects_incomplete_duplicate_extra_or_reordered_commons_rows(self) -> None:
+        for gate in (
+            "linux/amd64 PASS\n",
+            "linux/amd64 PASS\nlinux/amd64 PASS\n",
+            "linux/amd64 PASS\nlinux/arm64 PASS\nlinux/arm/v7 PASS\n",
+            "linux/arm64 PASS\nlinux/amd64 PASS\n",
+            "linux/amd64 PASS\nlinux/arm64 FAIL\n",
+        ):
+            with self.subTest(gate=gate):
+                result = self.scan(success=False, FAKE_COMMON_GATE=gate)
+                self.assertFalse((self.report / "scanned-archive.sha256").exists())
+                self.assertFalse(self.oras_log.exists())
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_seal_translates_exact_common_pass_rows_and_binds_archive_evidence(self) -> None:
+        self.scan()
+        self.assertEqual((self.report / "commons-gate.txt").read_text(), "linux/amd64 PASS\nlinux/arm64 PASS\n")
+        self.assertEqual((self.report / "gate.txt").read_text(), "PASS linux/amd64\nPASS linux/arm64\n")
+        self.assertEqual((self.report / "scanned-archive.sha256").read_text().strip(), hashlib.sha256(self.archive.read_bytes()).hexdigest())
+        self.assertFalse((self.report / "scan-snapshot.oci.tar").exists())
 
     def test_publish_rejects_missing_extra_duplicate_empty_and_failed_pass_rows(self) -> None:
         self.scan()
@@ -294,6 +341,7 @@ class ContainerSecurityTests(unittest.TestCase):
         candidate_step = build.split("      - name: Retain scanned candidate for gated publication\n", 1)[1].split("      - name:", 1)[0]
         self.assertIn("archive: ${{ steps.container_security_1.outputs.archive }}", scan_step)
         self.assertIn("${{ steps.container_security_1.outputs.archive }}", candidate_step)
+        self.assertIn("retention-days: 1", candidate_step)
         self.assertLess(names.index("Retain scanned candidate for gated publication"), names.index("Remove local OCI candidate and registry credentials"))
         self.assertIn("candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}", build)
         self.assertIn("artifact-ids: ${{ needs.build.outputs.candidate_artifact_id }}", publication_steps)
@@ -302,6 +350,19 @@ class ContainerSecurityTests(unittest.TestCase):
         publication = publication_steps.split("      - name: Publish scanned archive only after all gates pass\n", 1)[1].split("      - name:", 1)[0]
         self.assertNotIn("if:", publication)
         self.assertIn("container-security.sh publish", publication)
+
+    def test_workflows_use_commons_build_and_matching_gitleaks_profiles(self) -> None:
+        release = (ROOT / ".github/workflows/ci-release.yml").read_text()
+        renovate = (ROOT / ".github/workflows/renovate-ci.yml").read_text()
+        self.assertIn("uses: javaDevJT/actions-commons/actions/build-image@main", release)
+        self.assertNotIn("uses: docker/build-push-action@", release)
+        self.assertIn("uses: javaDevJT/actions-commons/actions/gitleaks@main", release)
+        self.assertIn("policy_profile: gitleaks-default", release)
+        self.assertIn("report_path: ${{ runner.temp }}/gitleaks-report.json", release)
+        self.assertIn("uses: javaDevJT/actions-commons/actions/gitleaks@main", renovate)
+        self.assertIn("policy_profile: event-range", renovate)
+        self.assertIn("findings_gate: step", renovate)
+        self.assertIn('run: rm -f -- "$RUNNER_TEMP/gitleaks-report.json"', renovate)
 
     def test_mismatched_remote_digest_stops_remaining_tags(self) -> None:
         self.scan()

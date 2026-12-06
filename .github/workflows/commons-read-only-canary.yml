@@ -1,0 +1,220 @@
+name: Read-only Discord candidate canary
+
+on:
+  push:
+    branches: [ci/actions-commons-build-scan]
+
+permissions:
+  contents: read
+
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+
+jobs:
+  test:
+    name: Test and secret scan
+    if: github.repository == 'javaDevJT/discord-option-tailer' && github.actor == github.repository_owner
+    runs-on: truenas-discord-option-tailer-storage-11g
+    env:
+      BUILDKIT_HOST: tcp://buildkit:1234
+      BUILDKIT_TLS_CA_CERT: /run/buildkit/tls/ca.pem
+      BUILDKIT_TLS_CLIENT_CERT: /run/buildkit/tls/client.pem
+      BUILDKIT_TLS_CLIENT_KEY: /run/buildkit/tls/client.key
+    steps:
+      # Pins verified against the upstream action repositories on 2026-09-08.
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan Git history for secrets
+        uses: javaDevJT/actions-commons/actions/gitleaks@main
+        with:
+          source_path: .
+          report_path: ${{ runner.temp }}/gitleaks-report.json
+          policy_profile: gitleaks-default
+          findings_gate: step
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: python -m pip install -e '.[browser,robinhood,discord,telemetry,telemetry-test]'
+
+      - name: Check dashboard JavaScript syntax
+        run: node --check relay/static/app.js
+
+      - name: Test app-scoped OpenWoof deployment guards
+        run: node --test ops/test-deploy-openwoof.mjs
+
+      - name: Test unprivileged Chromium dependency staging
+        run: node --test .github/scripts/test-install-browser-deps.mjs
+
+      - name: Stage Chromium system libraries without changing the runner
+        run: node .github/scripts/install-browser-deps.mjs
+
+      - name: Install Playwright Chromium
+        run: python -m playwright install chromium
+
+      - name: Run synthetic test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Remove temporary browser dependencies and secret-scan binary
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          staged_roots=( "$RUNNER_TEMP"/discord-playwright-deps-* )
+          if (( ${#staged_roots[@]} )); then
+            rm -rf -- "${staged_roots[@]}"
+          fi
+          rm -f -- "$RUNNER_TEMP/gitleaks-report.json"
+
+  build:
+    name: Build and scan linux/amd64 image
+    needs: test
+    if: github.repository == 'javaDevJT/discord-option-tailer' && github.actor == github.repository_owner
+    # The candidate image, BuildKit cache and scanner files coexist on this worker.
+    runs-on: truenas-discord-option-tailer-storage-40g
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+    env:
+      BUILDKIT_HOST: tcp://buildkit:1234
+      BUILDKIT_TLS_CA_CERT: /run/buildkit/tls/ca.pem
+      BUILDKIT_TLS_CLIENT_CERT: /run/buildkit/tls/client.pem
+      BUILDKIT_TLS_CLIENT_KEY: /run/buildkit/tls/client.key
+    steps:
+      # Storage admission, sampling and pressure enforcement belong to the
+      # administrator-installed runner hooks, independent of repository steps.
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure temporary Docker credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/docker-config\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Set up Python for security and release checks
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Resolve latest stable Codex CLI version
+        id: codex_cli
+        run: python .github/scripts/resolve_codex_cli.py
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          cache-binary: false
+          driver: remote
+          endpoint: tcp://buildkit:1234
+          driver-opts: |
+            cacert=/run/buildkit/tls/ca.pem
+            cert=/run/buildkit/tls/client.pem
+            key=/run/buildkit/tls/client.key
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=main,enable={{is_default_branch}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-,format=long
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+          labels: |
+            org.opencontainers.image.source=https://github.com/javaDevJT/discord-option-tailer
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Prepare disk build cache
+        id: ci_disk_cache_1
+        run: ci-cache "truenas-05c856d3df3df362"
+      - name: Prepare immutable image and release tags
+        id: container_security_1
+        shell: bash
+        env:
+          SECURITY_PUBLISH: "true"
+          SECURITY_RELEASE_TAGS: |
+            ${{ steps.meta.outputs.tags }}
+          SECURITY_REPORT_DIRECTORY: ${{ runner.temp }}/container-security/build-1
+        run: bash .github/actions/container-security/container-security.sh prepare
+      - name: Build local image archive
+        id: container_build_1
+        uses: javaDevJT/actions-commons/actions/build-image@main
+        with:
+          outputs: ${{ steps.container_security_1.outputs.exporter }}
+          cache-from: |
+            type=local,src=${{ steps.ci_disk_cache_1.outputs.from }}
+          cache-to: ${{ steps.ci_disk_cache_1.outputs.to && format('type=local,dest={0},mode=max,ignore-error=true', steps.ci_disk_cache_1.outputs.to) || '' }}
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            CODEX_VERSION=${{ steps.codex_cli.outputs.version }}
+            QB_SOURCE_COMMIT=${{ github.sha }}
+          platforms: linux/amd64
+          no-cache-filters: runtime,codex-runtime
+          pull: true
+          push: false
+          labels: ${{ steps.meta.outputs.labels }}
+      - name: Generate SBOM and enforce High/Critical vulnerability gate
+        uses: ./.github/actions/container-security
+        with:
+          archive: ${{ steps.container_security_1.outputs.archive }}
+          platforms: "linux/amd64"
+          report-directory: ${{ runner.temp }}/container-security/build-1
+          artifact-name: security-high-critical-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Retain scanned candidate for gated publication
+        id: candidate
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scanned-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.container_security_1.outputs.archive }}
+            ${{ runner.temp }}/container-security/build-1/gate.txt
+            ${{ runner.temp }}/container-security/build-1/scanned-archive.sha256
+            ${{ runner.temp }}/container-security/build-1/scanned-image-digest.txt
+            ${{ runner.temp }}/container-security/build-1/scanned-oci-reference.txt
+            ${{ runner.temp }}/container-security/build-1/requested-platforms.txt
+            ${{ runner.temp }}/container-security/build-1/release-tags.txt
+            ${{ runner.temp }}/container-security/build-1/release-tags.sha256
+            ${{ runner.temp }}/container-security/build-1/repository.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove local OCI candidate and registry credentials
+        if: ${{ always() }}
+        shell: bash
+        env:
+          SECURITY_ARCHIVE: ${{ steps.container_security_1.outputs.archive }}
+          SECURITY_REPORT_DIRECTORY: ${{ runner.temp }}/container-security/build-1
+        run: |
+          set -euo pipefail
+          if [[ -n "$SECURITY_ARCHIVE" ]]; then
+            rm -f -- "$SECURITY_ARCHIVE"
+          fi
+          rm -rf -- "$SECURITY_REPORT_DIRECTORY" "$DOCKER_CONFIG"
+          rmdir "$RUNNER_TEMP/container-security" 2>/dev/null || true

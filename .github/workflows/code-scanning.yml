@@ -43,36 +43,20 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install the pinned Semgrep CLI
-        run: |
-          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
-          "$RUNNER_TEMP/semgrep-venv/bin/python" -m pip install \
-            --disable-pip-version-check --no-cache-dir semgrep==1.179.0
-
       - name: Scan with the existing Quarterback security policy
         id: semgrep
-        run: |
-          set -euo pipefail
-          umask 077
-          scan_dir="$(mktemp -d "$GITHUB_WORKSPACE/.code-scanning.XXXXXXXX")"
-          sarif_file="$scan_dir/semgrep.sarif"
-          scan_dir_relative="${scan_dir#"$GITHUB_WORKSPACE"/}"
-          printf 'scan_dir=%s\n' "$scan_dir" >> "$GITHUB_OUTPUT"
-          printf 'sarif_file=%s\n' "$scan_dir_relative/semgrep.sarif" >> "$GITHUB_OUTPUT"
-          "$RUNNER_TEMP/semgrep-venv/bin/semgrep" scan \
-            --config p/security-audit --metrics=off --sarif \
-            --output "$sarif_file" .
-          chmod 600 "$sarif_file"
-
+        uses: javaDevJT/actions-commons/actions/semgrep-audit@main
+        with:
+          source_path: ${{ github.workspace }}
+          setup-python: "false"
       - name: Remove full SARIF and temporary scanner files
         if: always()
         env:
-          SCAN_DIRECTORY: ${{ steps.semgrep.outputs.scan_dir }}
+          SCAN_DIRECTORY: ${{ steps.semgrep.outputs.report_directory }}
         run: |
-          if [[ -n "${SCAN_DIRECTORY:-}" ]]; then
+          if [[ "$SCAN_DIRECTORY" == "$RUNNER_TEMP"/commons-semgrep.* ]]; then
             rm -rf -- "$SCAN_DIRECTORY"
           fi
-          rm -rf -- "$RUNNER_TEMP/semgrep-venv"
 
   scan-and-upload:
     name: Semgrep audit and SARIF upload
@@ -103,27 +87,12 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install the pinned Semgrep CLI
-        run: |
-          python3 -m venv "$RUNNER_TEMP/semgrep-venv"
-          "$RUNNER_TEMP/semgrep-venv/bin/python" -m pip install \
-            --disable-pip-version-check --no-cache-dir semgrep==1.179.0
-
       - name: Scan with the existing Quarterback security policy
         id: semgrep
-        run: |
-          set -euo pipefail
-          umask 077
-          scan_dir="$(mktemp -d "$GITHUB_WORKSPACE/.code-scanning.XXXXXXXX")"
-          sarif_file="$scan_dir/semgrep.sarif"
-          scan_dir_relative="${scan_dir#"$GITHUB_WORKSPACE"/}"
-          printf 'scan_dir=%s\n' "$scan_dir" >> "$GITHUB_OUTPUT"
-          printf 'sarif_file=%s\n' "$scan_dir_relative/semgrep.sarif" >> "$GITHUB_OUTPUT"
-          "$RUNNER_TEMP/semgrep-venv/bin/semgrep" scan \
-            --config p/security-audit --metrics=off --sarif \
-            --output "$sarif_file" .
-          chmod 600 "$sarif_file"
-
+        uses: javaDevJT/actions-commons/actions/semgrep-audit@main
+        with:
+          source_path: ${{ github.workspace }}
+          setup-python: "false"
       - name: Upload SARIF to GitHub code scanning
         uses: github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4.39.0
         with:
@@ -136,9 +105,8 @@ jobs:
       - name: Remove full SARIF and temporary scanner files
         if: always()
         env:
-          SCAN_DIRECTORY: ${{ steps.semgrep.outputs.scan_dir }}
+          SCAN_DIRECTORY: ${{ steps.semgrep.outputs.report_directory }}
         run: |
-          if [[ -n "${SCAN_DIRECTORY:-}" ]]; then
+          if [[ "$SCAN_DIRECTORY" == "$RUNNER_TEMP"/commons-semgrep.* ]]; then
             rm -rf -- "$SCAN_DIRECTORY"
           fi
-          rm -rf -- "$RUNNER_TEMP/semgrep-venv"
