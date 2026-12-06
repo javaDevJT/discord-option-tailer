@@ -9,6 +9,7 @@ permissions:
 
 env:
   DOCKER_BUILD_RECORD_UPLOAD: "false"
+  IMAGE_NAME: ghcr.io/javadevjt/discord-option-tailer
 
 jobs:
   test:
