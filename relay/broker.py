@@ -2303,6 +2303,8 @@ class RobinhoodBroker(RobinhoodMCP):
     async def _resolve_prepared_entry(self, contract):
         """Resolve contract identity and trading metadata without reading a quote."""
         target = _contract_key(contract)
+        # As in the requested-date expiry probe, check eligibility locally.
+        # Robinhood's status filters can omit an otherwise eligible exact match.
         queries = [
             (
                 "get_option_chains",
@@ -2316,8 +2318,6 @@ class RobinhoodBroker(RobinhoodMCP):
                     "expiration_dates": target[1],
                     "strike_price": format(Decimal(target[2]), "f"),
                     "type": target[3],
-                    "state": "active",
-                    "tradability": "tradable",
                 },
                 "instruments",
             ),
@@ -2335,6 +2335,8 @@ class RobinhoodBroker(RobinhoodMCP):
             for chain in matching_chains
             for instrument in instruments
             if instrument.get("chain_id") == chain.get("id")
+            and instrument.get("state") == "active"
+            and instrument.get("tradability") == "tradable"
             and _contract_key(self._instrument_contract(instrument)) == target
         ]
         if len(candidates) != 1:
@@ -2370,8 +2372,6 @@ class RobinhoodBroker(RobinhoodMCP):
 
         if _decimal(chain.get("trade_value_multiplier"), "chain multiplier") != 100:
             raise BrokerError("Nonstandard chain multiplier")
-        if instrument.get("state") != "active" or instrument.get("tradability") != "tradable":
-            raise BrokerError("Option contract is inactive or untradable")
         ticks = instrument.get("min_ticks") or chain.get("min_ticks")
         if not isinstance(ticks, dict):
             raise BrokerError("Option tick metadata is missing")
