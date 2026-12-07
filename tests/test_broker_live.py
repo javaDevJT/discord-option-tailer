@@ -743,6 +743,27 @@ class LiveBrokerChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Decimal(quote["contract"]["strike"]), Decimal(request["strike"]))
         self.assertTrue(quote["tradable"])
 
+    async def test_prepared_entry_uses_exact_date_without_provider_status_filters(self):
+        request, same_day, _ = await self._configure_requested_date_probe(include_same_day=True)
+        self.broker.currency = "USD"
+        fixture_data = self.broker._data.side_effect
+
+        async def data(name, args):
+            if name == "get_option_instruments" and args.get("expiration_dates") == request["expiry"]:
+                if "state" in args or "tradability" in args:
+                    return {"instruments": []}
+                return {"instruments": [
+                    same_day | {"id": "44444444-4444-4444-8444-444444444444", "state": "inactive"},
+                    same_day | {"id": "55555555-5555-4555-8555-555555555555", "tradability": "untradable"},
+                    same_day,
+                ]}
+            return await fixture_data(name, args)
+
+        self.broker._data.side_effect = data
+        resolved = await self.broker.nearest_expiry(request)
+        metadata = await self.broker.prewarm_entry(resolved)
+        self.assertEqual(metadata["option_id"], same_day["id"])
+
     async def test_nearest_expiry_confirms_empty_requested_date_before_bulk_fallback(self):
         request, _, probe_requests = await self._configure_requested_date_probe()
         diagnostic = {}
