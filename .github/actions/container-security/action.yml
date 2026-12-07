@@ -16,30 +16,34 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install Syft
-      id: syft
-      uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-      with:
-        syft-version: v1.54.0
-    - name: Install Grype
-      id: grype
-      uses: anchore/scan-action/download-grype@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
-      with:
-        grype-version: v0.118.0
-        cache-db: false
-    - name: Scan every platform and enforce High/Critical gate
+    - name: Prepare checksum-verified scan snapshot
+      id: scan_snapshot
       shell: bash
       env:
         SECURITY_ARCHIVE: ${{ inputs.archive }}
         SECURITY_PLATFORMS: ${{ inputs.platforms }}
         SECURITY_REPORT_DIRECTORY: ${{ inputs.report-directory }}
-        SYFT_CMD: ${{ steps.syft.outputs.cmd }}
-        GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
-        SECURITY_ACTION_PATH: ${{ github.action_path }}
-        # Private runners mount /tmp as a 1 GiB tmpfs. Image extraction needs
-        # the job's disk-backed temp directory for larger image layers.
-        TMPDIR: ${{ runner.temp }}
-      run: bash "$SECURITY_ACTION_PATH/container-security.sh" scan
+      run: bash "$GITHUB_ACTION_PATH/container-security.sh" prepare-scan
+
+    - name: Scan immutable snapshot with Commons
+      uses: javaDevJT/actions-commons/actions/container-security@main
+      with:
+        phase: scan
+        profile: anchore-syft-0.24.3-grype-7.4.2-upload-7.0.1-caller-retention
+        image: oci-archive:${{ steps.scan_snapshot.outputs.snapshot }}
+        platforms: ${{ inputs.platforms }}
+        report-directory: ${{ inputs.report-directory }}
+        artifact-name: ${{ inputs.artifact-name }}
+
+    - name: Seal Commons scan evidence against the original archive
+      if: ${{ always() }}
+      shell: bash
+      env:
+        SECURITY_ARCHIVE: ${{ inputs.archive }}
+        SECURITY_SCAN_SNAPSHOT: ${{ steps.scan_snapshot.outputs.snapshot }}
+        SECURITY_PLATFORMS: ${{ inputs.platforms }}
+        SECURITY_REPORT_DIRECTORY: ${{ inputs.report-directory }}
+      run: bash "$GITHUB_ACTION_PATH/container-security.sh" seal
     - name: Minimize High/Critical vulnerability reports
       id: minimize
       if: ${{ always() }}

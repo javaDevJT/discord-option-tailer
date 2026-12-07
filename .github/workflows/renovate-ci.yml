@@ -43,7 +43,12 @@ jobs:
           persist-credentials: false
       - name: Scan source for secrets with Gitleaks
         if: steps.scope.outputs.deps == 'true' || steps.scope.outputs.setup == 'true'
-        uses: ./.github/actions/gitleaks
+        uses: javaDevJT/actions-commons/actions/gitleaks@main
+        with:
+          source_path: .
+          report_path: ${{ runner.temp }}/gitleaks-report.json
+          policy_profile: event-range
+          findings_gate: step
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.scope.outputs.setup == 'true'
         with:
@@ -86,3 +91,7 @@ jobs:
           if (( ${#staged_roots[@]} )); then
             rm -rf -- "${staged_roots[@]}"
           fi
+
+      - name: Remove temporary Gitleaks report
+        if: always() && (steps.scope.outputs.deps == 'true' || steps.scope.outputs.setup == 'true')
+        run: rm -f -- "$RUNNER_TEMP/gitleaks-report.json"

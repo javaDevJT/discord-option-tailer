@@ -262,72 +262,227 @@ case "${1:-}" in
     printf 'repository=%s\nexporter=%s\narchive=%s\n' "$repository" "$exporter" "$archive" >> "$GITHUB_OUTPUT"
     ;;
 
-  scan)
-    : "${SECURITY_ARCHIVE:?}" "${SECURITY_PLATFORMS:?}" "${SECURITY_REPORT_DIRECTORY:?}" "${SYFT_CMD:?}" "${GRYPE_CMD:?}"
+  prepare-scan)
+    : "${SECURITY_ARCHIVE:?}" "${SECURITY_PLATFORMS:?}" "${SECURITY_REPORT_DIRECTORY:?}" "${GITHUB_OUTPUT:?}"
     archive=$SECURITY_ARCHIVE
     [[ -f "$archive" && ! -L "$archive" ]] || die "OCI archive is missing or is not a regular file"
     mkdir -p "$SECURITY_REPORT_DIRECTORY"
     validate_platforms "$SECURITY_PLATFORMS"
     requested_platforms=("${parsed_platforms[@]}")
-    gate_tmp="$SECURITY_REPORT_DIRECTORY/gate.txt.tmp"
-    gate_file="$SECURITY_REPORT_DIRECTORY/gate.txt"
-    rm -f "$gate_file" "$gate_tmp" \
+    scan_archive="$SECURITY_REPORT_DIRECTORY/scan-snapshot.oci.tar"
+    rm -f -- "$scan_archive" "$SECURITY_REPORT_DIRECTORY/gate.txt" \
+      "$SECURITY_REPORT_DIRECTORY/commons-gate.txt" \
       "$SECURITY_REPORT_DIRECTORY/scanned-archive.sha256" \
       "$SECURITY_REPORT_DIRECTORY/scanned-image-digest.txt" \
       "$SECURITY_REPORT_DIRECTORY/scanned-oci-reference.txt" \
-      "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt"
-    scan_archive="${archive%.tar}.scan.$$.oci.tar"
-    trap 'rm -f "$scan_archive" "$gate_tmp"' EXIT
-    initial_sha=$(sha256_file "$archive")
-    [[ "$initial_sha" =~ ^[a-f0-9]{64}$ ]] || die "Unable to hash OCI archive"
-    cp -- "$archive" "$scan_archive"
-    chmod 400 "$scan_archive"
-    [[ "$(sha256_file "$scan_archive")" == "$initial_sha" && "$(sha256_file "$archive")" == "$initial_sha" ]] || die "OCI archive changed while creating scan snapshot"
-    metadata=$(archive_descriptor "$scan_archive") || die "Unable to read OCI archive descriptor"
+      "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-archive.sha256" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-image-digest.txt" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-oci-reference.txt" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-platforms.txt"
+    shopt -s nullglob
+    stale_reports=("$SECURITY_REPORT_DIRECTORY"/*.syft.json "$SECURITY_REPORT_DIRECTORY"/*.grype.json)
+    if (( ${#stale_reports[@]} )); then
+      rm -f -- "${stale_reports[@]}"
+    fi
+
+    # Open the source without following symlinks, copy through one file
+    # descriptor, and verify that descriptor and path remained stable. The
+    # scanner receives only this immutable snapshot.
+    snapshot_result=$(python3 - "$archive" "$scan_archive" <<'PY'
+import hashlib
+import os
+import stat
+import sys
+import tempfile
+
+source_path, snapshot_path = sys.argv[1:]
+directory = os.path.dirname(snapshot_path)
+source_fd = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+temp_path = None
+snapshot_fd = -1
+
+def signature(st):
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+def hash_fd(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    while True:
+        chunk = os.read(fd, 1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+try:
+    before = os.fstat(source_fd)
+    if not stat.S_ISREG(before.st_mode):
+        raise RuntimeError("OCI archive is not a regular file")
+    snapshot_fd, temp_path = tempfile.mkstemp(prefix=".scan-snapshot.", suffix=".oci.tar", dir=directory)
+    copied = hashlib.sha256()
+    while True:
+        chunk = os.read(source_fd, 1024 * 1024)
+        if not chunk:
+            break
+        copied.update(chunk)
+        view = memoryview(chunk)
+        while view:
+            view = view[os.write(snapshot_fd, view):]
+    os.fsync(snapshot_fd)
+    after = os.fstat(source_fd)
+    if signature(before) != signature(after):
+        raise RuntimeError("OCI archive changed while creating scan snapshot")
+    source_hash = hash_fd(source_fd)
+    snapshot_hash = copied.hexdigest()
+    if source_hash != snapshot_hash:
+        raise RuntimeError("OCI archive changed while creating scan snapshot")
+    path_stat = os.stat(source_path, follow_symlinks=False)
+    if signature(path_stat) != signature(after):
+        raise RuntimeError("OCI archive path changed while creating scan snapshot")
+    os.fchmod(snapshot_fd, 0o400)
+    os.close(snapshot_fd)
+    snapshot_fd = -1
+    os.replace(temp_path, snapshot_path)
+    temp_path = None
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    final_fd = os.open(snapshot_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        final_stat = os.fstat(final_fd)
+        if not stat.S_ISREG(final_stat.st_mode) or final_stat.st_mode & 0o222:
+            raise RuntimeError("Scan snapshot is not a read-only regular file")
+        if hash_fd(final_fd) != snapshot_hash:
+            raise RuntimeError("Scan snapshot checksum verification failed")
+    finally:
+        os.close(final_fd)
+    print(f"{snapshot_path}\t{snapshot_hash}")
+finally:
+    if snapshot_fd >= 0:
+        os.close(snapshot_fd)
+    if temp_path is not None:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+    os.close(source_fd)
+PY
+) || die "Unable to create a checksum-verified OCI scan snapshot"
+    IFS=$'\t' read -r snapshot_path snapshot_sha <<< "$snapshot_result"
+    [[ "$snapshot_path" == "$scan_archive" && "$snapshot_sha" =~ ^[a-f0-9]{64}$ ]] || die "Invalid OCI scan snapshot metadata"
+    metadata=$(archive_descriptor "$scan_archive") || die "Unable to read OCI scan snapshot descriptor"
     IFS=$'\t' read -r oci_reference image_digest archive_platforms <<< "$metadata"
     [[ -n "$oci_reference" && "$image_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Invalid OCI archive descriptor"
     validate_archive_platforms "$archive_platforms"
+    [[ "$(sha256_file "$archive")" == "$snapshot_sha" && "$(sha256_file "$scan_archive")" == "$snapshot_sha" ]] || die "OCI archive changed while preparing scan snapshot"
 
-    # Empty policies prevent repository-local configuration from suppressing
-    # findings or turning this into an only-fixed scan.
-    printf '{}\n' > "$SECURITY_REPORT_DIRECTORY/syft-config.yaml"
-    printf '{}\n' > "$SECURITY_REPORT_DIRECTORY/grype-config.yaml"
-    export SYFT_CHECK_FOR_APP_UPDATE=false GRYPE_CHECK_FOR_APP_UPDATE=false
-    export GRYPE_DB_AUTO_UPDATE=true GRYPE_DB_VALIDATE_AGE=true
-    # Syft resolves local OCI archives by filename; appending an OCI ref makes
-    # the input stop resolving as a file. The archive contains one image, so
-    # Syft can select it directly. ORAS still uses the exact parsed ref below.
-    image_source="oci-archive:$scan_archive"
+    printf '%s\n' "$snapshot_sha" > "$SECURITY_REPORT_DIRECTORY/prepared-archive.sha256"
+    printf '%s\n' "$image_digest" > "$SECURITY_REPORT_DIRECTORY/prepared-image-digest.txt"
+    printf '%s\n' "$oci_reference" > "$SECURITY_REPORT_DIRECTORY/prepared-oci-reference.txt"
+    printf '%s\n' "${requested_platforms[@]}" > "$SECURITY_REPORT_DIRECTORY/prepared-platforms.txt"
+    chmod 400 \
+      "$SECURITY_REPORT_DIRECTORY/prepared-archive.sha256" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-image-digest.txt" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-oci-reference.txt" \
+      "$SECURITY_REPORT_DIRECTORY/prepared-platforms.txt"
+    printf 'snapshot=%s\n' "$scan_archive" >> "$GITHUB_OUTPUT"
+    ;;
+
+  seal)
+    : "${SECURITY_ARCHIVE:?}" "${SECURITY_SCAN_SNAPSHOT:?}" "${SECURITY_PLATFORMS:?}" "${SECURITY_REPORT_DIRECTORY:?}"
+    archive=$SECURITY_ARCHIVE
+    scan_archive=$SECURITY_SCAN_SNAPSHOT
+    trap 'rm -f -- "$scan_archive"' EXIT
+    [[ -f "$archive" && ! -L "$archive" ]] || die "OCI archive is missing or is not a regular file"
+    [[ -f "$scan_archive" && ! -L "$scan_archive" ]] || die "OCI scan snapshot is missing or is not a regular file"
+    validate_platforms "$SECURITY_PLATFORMS"
+    requested_platforms=("${parsed_platforms[@]}")
+
+    read_one_line "$SECURITY_REPORT_DIRECTORY/prepared-archive.sha256"
+    prepared_sha=$REPLY
+    [[ "$prepared_sha" =~ ^[a-f0-9]{64}$ ]] || die "Invalid prepared archive checksum"
+    if [[ "$(sha256_file "$archive")" != "$prepared_sha" || "$(sha256_file "$scan_archive")" != "$prepared_sha" ]]; then
+      if [[ -f "$SECURITY_REPORT_DIRECTORY/gate.txt" && ! -L "$SECURITY_REPORT_DIRECTORY/gate.txt" ]]; then
+        mv -- "$SECURITY_REPORT_DIRECTORY/gate.txt" "$SECURITY_REPORT_DIRECTORY/commons-gate.txt"
+      fi
+      printf 'FAIL archive-integrity\n' > "$SECURITY_REPORT_DIRECTORY/gate.txt"
+      die "OCI archive or scan snapshot changed during security scanning"
+    fi
+    read_one_line "$SECURITY_REPORT_DIRECTORY/prepared-image-digest.txt"
+    prepared_image_digest=$REPLY
+    [[ "$prepared_image_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || die "Invalid prepared image digest"
+    read_one_line "$SECURITY_REPORT_DIRECTORY/prepared-oci-reference.txt"
+    prepared_oci_reference=$REPLY
+    prepared_platforms=()
+    while IFS= read -r platform || [[ -n "$platform" ]]; do
+      [[ "$platform" =~ ^linux/(amd64|arm64)(/v[0-9]+)?$ ]] || die "Invalid prepared platform"
+      prepared_platforms+=("$platform")
+    done < "$SECURITY_REPORT_DIRECTORY/prepared-platforms.txt"
+    [[ ${#prepared_platforms[@]} -eq ${#requested_platforms[@]} ]] || die "Scan evidence belongs to a different platform request"
+    for index in "${!requested_platforms[@]}"; do
+      [[ "${prepared_platforms[$index]}" == "${requested_platforms[$index]}" ]] || die "Scan evidence belongs to a different platform request"
+    done
+
+    metadata=$(archive_descriptor "$scan_archive") || die "Unable to recheck OCI scan snapshot descriptor"
+    IFS=$'\t' read -r oci_reference image_digest archive_platforms <<< "$metadata"
+    [[ "$oci_reference" == "$prepared_oci_reference" && "$image_digest" == "$prepared_image_digest" ]] || die "OCI snapshot descriptor differs from prepared evidence"
+    validate_archive_platforms "$archive_platforms"
+    if [[ "$(sha256_file "$archive")" != "$prepared_sha" || "$(sha256_file "$scan_archive")" != "$prepared_sha" ]]; then
+      if [[ -f "$SECURITY_REPORT_DIRECTORY/gate.txt" && ! -L "$SECURITY_REPORT_DIRECTORY/gate.txt" ]]; then
+        mv -- "$SECURITY_REPORT_DIRECTORY/gate.txt" "$SECURITY_REPORT_DIRECTORY/commons-gate.txt"
+      fi
+      printf 'FAIL archive-integrity\n' > "$SECURITY_REPORT_DIRECTORY/gate.txt"
+      die "OCI archive or scan snapshot changed before scan evidence was sealed"
+    fi
+
+    common_gate="$SECURITY_REPORT_DIRECTORY/gate.txt"
+    [[ -f "$common_gate" && ! -L "$common_gate" ]] || die "Missing Commons security gate evidence"
+    commons_gate="$SECURITY_REPORT_DIRECTORY/commons-gate.txt"
+    [[ ! -e "$commons_gate" && ! -L "$commons_gate" ]] || die "Unexpected existing Commons security gate evidence"
+    mv -- "$common_gate" "$commons_gate"
+    common_rows=()
+    common_statuses=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^(linux/(amd64|arm64)(/v[0-9]+)?)\ (PASS|FAIL)$ ]] || die "Invalid Commons security gate row"
+      common_rows+=("$line")
+      common_statuses+=("${BASH_REMATCH[4]}")
+    done < "$commons_gate"
+    [[ ${#common_rows[@]} -eq ${#requested_platforms[@]} ]] || die "Commons security gate coverage is incomplete or has extra platforms"
+    for index in "${!requested_platforms[@]}"; do
+      [[ "${common_rows[$index]}" == "${requested_platforms[$index]} ${common_statuses[$index]}" ]] || die "Commons security gate platform order differs from the request"
+      suffix="${requested_platforms[$index]//\//-}"
+      [[ -s "$SECURITY_REPORT_DIRECTORY/$suffix.syft.json" && -s "$SECURITY_REPORT_DIRECTORY/$suffix.grype.json" ]] || die "Commons scan reports are incomplete for ${requested_platforms[$index]}"
+    done
+    failed=false
+    for status in "${common_statuses[@]}"; do
+      [[ "$status" == PASS ]] || failed=true
+    done
+    if [[ "$failed" == true ]]; then
+      : > "$SECURITY_REPORT_DIRECTORY/gate.txt.tmp"
+      for index in "${!requested_platforms[@]}"; do
+        printf '%s %s\n' "${common_statuses[$index]}" "${requested_platforms[$index]}" >> "$SECURITY_REPORT_DIRECTORY/gate.txt.tmp"
+      done
+      mv -- "$SECURITY_REPORT_DIRECTORY/gate.txt.tmp" "$SECURITY_REPORT_DIRECTORY/gate.txt"
+      die "Commons High/Critical security gate failed"
+    fi
+
+    gate_tmp="$SECURITY_REPORT_DIRECTORY/gate.txt.tmp"
+    : > "$gate_tmp"
     for platform in "${requested_platforms[@]}"; do
-      suffix="${platform//\//-}"
-      sbom="$SECURITY_REPORT_DIRECTORY/$suffix.syft.json"
-      report="$SECURITY_REPORT_DIRECTORY/$suffix.grype.json"
-      echo "Generating SBOM and scanning $platform"
-      if ! "$SYFT_CMD" scan "$image_source" --platform "$platform" \
-        --config "$SECURITY_REPORT_DIRECTORY/syft-config.yaml" \
-        --output "syft-json=$sbom"; then
-        printf 'FAIL %s\n' "$platform" >> "$gate_tmp"
-        mv "$gate_tmp" "$gate_file"
-        die "Syft failed for $platform"
-      fi
-      if ! "$GRYPE_CMD" "sbom:$sbom" --config "$SECURITY_REPORT_DIRECTORY/grype-config.yaml" \
-        --fail-on high --output json --file "$report"; then
-        printf 'FAIL %s\n' "$platform" >> "$gate_tmp"
-        mv "$gate_tmp" "$gate_file"
-        die "Grype failed for $platform"
-      fi
       printf 'PASS %s\n' "$platform" >> "$gate_tmp"
     done
-    [[ "$(sha256_file "$scan_archive")" == "$initial_sha" && "$(sha256_file "$archive")" == "$initial_sha" ]] || {
-      printf 'FAIL archive-integrity\n' >> "$gate_tmp"
-      mv "$gate_tmp" "$gate_file"
-      die "OCI archive changed during security scanning"
-    }
-    printf '%s\n' "${requested_platforms[@]}" > "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt"
-    printf '%s\n' "$initial_sha" > "$SECURITY_REPORT_DIRECTORY/scanned-archive.sha256"
-    printf '%s\n' "$image_digest" > "$SECURITY_REPORT_DIRECTORY/scanned-image-digest.txt"
-    printf '%s\n' "$oci_reference" > "$SECURITY_REPORT_DIRECTORY/scanned-oci-reference.txt"
-    mv "$gate_tmp" "$gate_file"
+    printf '%s\n' "${requested_platforms[@]}" > "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt.tmp"
+    printf '%s\n' "$prepared_sha" > "$SECURITY_REPORT_DIRECTORY/scanned-archive.sha256.tmp"
+    printf '%s\n' "$prepared_image_digest" > "$SECURITY_REPORT_DIRECTORY/scanned-image-digest.txt.tmp"
+    printf '%s\n' "$prepared_oci_reference" > "$SECURITY_REPORT_DIRECTORY/scanned-oci-reference.txt.tmp"
+    mv -- "$gate_tmp" "$SECURITY_REPORT_DIRECTORY/gate.txt"
+    mv -- "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt.tmp" "$SECURITY_REPORT_DIRECTORY/requested-platforms.txt"
+    mv -- "$SECURITY_REPORT_DIRECTORY/scanned-archive.sha256.tmp" "$SECURITY_REPORT_DIRECTORY/scanned-archive.sha256"
+    mv -- "$SECURITY_REPORT_DIRECTORY/scanned-image-digest.txt.tmp" "$SECURITY_REPORT_DIRECTORY/scanned-image-digest.txt"
+    mv -- "$SECURITY_REPORT_DIRECTORY/scanned-oci-reference.txt.tmp" "$SECURITY_REPORT_DIRECTORY/scanned-oci-reference.txt"
     ;;
 
   publish)
@@ -412,5 +567,5 @@ case "${1:-}" in
     [[ "$(sha256_file "$publish_archive")" == "$scanned_archive_sha" && "$(sha256_file "$archive")" == "$scanned_archive_sha" ]] || die "OCI archive changed during publication"
     ;;
 
-  *) echo "Usage: $0 prepare|scan|publish" >&2; exit 2 ;;
+  *) echo "Usage: $0 prepare|prepare-scan|seal|publish" >&2; exit 2 ;;
 esac
