@@ -1176,7 +1176,7 @@ class RobinhoodMCP:
 
     async def _call_tool(self, name, args):
         budget = self._request_budget()
-        read = name.startswith(("get_", "review_"))
+        read = name in READ_TOOLS or name == "review_option_order"
         await budget.acquire(background=_BACKGROUND_READS.get() if read else False, wait=read)
         if not read and callable(getattr(self, "_invalidate_watch_market", None)):
             self._invalidate_watch_market()

@@ -195,9 +195,37 @@ class WatchEntryChecks(unittest.IsolatedAsyncioTestCase):
         self.broker.refresh_watch_market = AsyncMock(side_effect=RuntimeError("offline"))
         await self.engine.watches._refresh_market(selected)
         self.assertEqual(selected["market_diagnostic"]["state"], "failed")
+        self.assertEqual(selected["market_diagnostic"]["failure"]["stage"], "watch_market_refresh")
         self.assertGreater(selected["market_polled_at"], 10)
         self.assertIs(self.engine.watches._next_market_entry(), entries[duplicate["id"]])
         self.assertEqual(self.broker.submissions, [])
+
+    async def test_market_refresh_matches_broker_strike_precision(self):
+        watch = await self.warm("On watch NVDA $125P 9/18")
+        entry = self.engine.watches.entries[watch["id"]]
+        broker_contract = entry["contract"] | {"strike": "125.0000", "extra": "ignored"}
+        self.broker.refresh_watch_market_batch = AsyncMock(return_value={"quotes": [{
+            "contract": broker_contract, "bid": ".95", "ask": "1.00",
+        }]})
+
+        await self.engine.watches._refresh_market(entry)
+
+        self.assertEqual(entry["market_diagnostic"]["state"], "ready")
+        self.assertGreater(entry["market_success_at"], 0)
+        self.assertEqual(self.broker.submissions, [])
+
+    async def test_market_refresh_rejects_duplicate_normalized_quotes(self):
+        watch = await self.warm("On watch NVDA $125P 9/18")
+        entry = self.engine.watches.entries[watch["id"]]
+        self.broker.refresh_watch_market_batch = AsyncMock(return_value={"quotes": [
+            {"contract": entry["contract"], "bid": ".95", "ask": "1.00"},
+            {"contract": entry["contract"] | {"strike": "125.0000"}, "bid": ".90", "ask": ".95"},
+        ]})
+
+        await self.engine.watches._refresh_market(entry)
+
+        self.assertEqual(entry["market_diagnostic"]["state"], "failed")
+        self.assertNotIn("data", entry["market_diagnostic"])
 
     async def test_capacity_shortfall_diagnostic_keeps_last_success_age(self):
         watch = await self.warm()

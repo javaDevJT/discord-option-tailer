@@ -97,6 +97,7 @@ class WatchBrokerChecks(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(BrokerError, "exceeded its deadline") as raised:
                     await self.broker.refresh_watch_market(self.contract)
         self.assertEqual(raised.exception._watch_market_diagnostic["capacity_state"], "shortfall")
+        self.assertEqual(raised.exception._relay_failure["stage"], "watch_market_quote")
         self.assertEqual(self.broker._watch_quotes, {})
 
     async def test_cancelled_watch_quote_does_not_publish_cache_data(self):
@@ -118,6 +119,30 @@ class WatchBrokerChecks(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
         self.assertTrue(cancelled.is_set())
         self.assertEqual(self.broker._watch_quotes, {})
+
+    async def test_equity_search_preserves_inflight_watch_quotes(self):
+        await self.broker.prewarm_entry(self.contract)
+        started, searched = asyncio.Event(), asyncio.Event()
+        self.broker.session = Mock(call_tool=AsyncMock(return_value=Mock(isError=False, content=[])))
+
+        async def quotes(option_ids):
+            started.set()
+            await searched.wait()
+            return {option_ids[0]: self.quote}
+
+        async def verify_equity():
+            await started.wait()
+            async with self.broker.background_reads():
+                await self.broker._call_tool("search", {"query": "QQQ", "asset_type": "instrument", "limit": 20})
+            searched.set()
+
+        self.broker._raw_watch_quotes = quotes
+        with patch.object(self.broker, "_schedule_watch_account_snapshot", return_value="cached"):
+            batch, _ = await asyncio.gather(self.broker.refresh_watch_market_batch([self.contract]), verify_equity())
+
+        self.assertEqual(batch["quotes"][0]["instrument_id"], self.instrument["id"])
+        self.assertIn(_contract_key(self.contract), self.broker._watch_quotes)
+        self.assertEqual((await self.broker._request_budget().stats())["background_calls"], 1)
 
     def raw_order(self, **changes):
         raw = dict(id="22222222-2222-4222-8222-222222222222", chain_symbol="SPY",

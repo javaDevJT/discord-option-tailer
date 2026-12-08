@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import re
 import time
 
-from .core import EASTERN, Hold, canonical_contract, channel_allows_author, instant
+from .core import EASTERN, Hold, canonical_contract, channel_allows_author, contract_key, instant
 from .entry_rules import _normalize_expiry, _source_date, option_matches, visible_text
 from .status import execution_failure
 
@@ -171,7 +171,7 @@ class WatchEntries:
                     prepared.close()
                 elif prepared is None:
                     continue
-            key = tuple(entry["contract"][key] for key in ("symbol", "expiry", "strike", "option_type"))
+            key = contract_key(entry["contract"])
             if key in self.market_inflight_contracts:
                 continue
             previous = candidates.get(key)
@@ -201,12 +201,12 @@ class WatchEntries:
         started = time.monotonic()
         active = []
         for entry in entries:
-            contract_key = tuple(entry["contract"][key] for key in ("symbol", "expiry", "strike", "option_type"))
+            key = contract_key(entry["contract"])
             remaining = entry["hot_until"] - started
-            if remaining <= 0 or not self._current(entry) or contract_key in self.market_inflight_contracts:
+            if remaining <= 0 or not self._current(entry) or key in self.market_inflight_contracts:
                 continue
-            self.market_inflight_contracts.add(contract_key)
-            active.append((contract_key, entry, min(remaining, WATCH_REFRESH_TIMEOUT_SECONDS)))
+            self.market_inflight_contracts.add(key)
+            active.append((key, entry, min(remaining, WATCH_REFRESH_TIMEOUT_SECONDS)))
         if not active:
             return
 
@@ -237,15 +237,19 @@ class WatchEntries:
                 for quote in quote_rows:
                     if not isinstance(quote, dict) or not isinstance(quote.get("contract"), dict):
                         continue
-                    key = tuple(quote["contract"].get(name)
-                                for name in ("symbol", "expiry", "strike", "option_type"))
+                    try:
+                        identity = {name: quote["contract"].get(name)
+                                    for name in ("symbol", "expiry", "strike", "option_type")}
+                        key = contract_key(identity)
+                    except Hold:
+                        continue
                     if key in quote_by_contract:
                         raise RuntimeError("Watch quote batch returned a duplicate contract")
                     quote_by_contract[key] = quote
 
             completed = time.monotonic()
-            for contract_key, entry, _ in active:
-                quote = quote_by_contract.get(contract_key)
+            for key, entry, _ in active:
+                quote = quote_by_contract.get(key)
                 if quote is None:
                     error = RuntimeError("Watch quote batch omitted a prepared contract")
                     error._watch_market_diagnostic = {
@@ -269,9 +273,9 @@ class WatchEntries:
                 self._set_market_failure(entry, error, schedule, started, completed)
         finally:
             completed = time.monotonic()
-            for contract_key, entry, _ in active:
+            for key, entry, _ in active:
                 entry["market_polled_at"] = completed
-                self.market_inflight_contracts.discard(contract_key)
+                self.market_inflight_contracts.discard(key)
 
     async def _call_watch_market_batch(self, entries):
         method = getattr(self.engine.broker, "refresh_watch_market_batch", None)
