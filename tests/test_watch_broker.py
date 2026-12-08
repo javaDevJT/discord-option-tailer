@@ -97,6 +97,7 @@ class WatchBrokerChecks(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(BrokerError, "exceeded its deadline") as raised:
                     await self.broker.refresh_watch_market(self.contract)
         self.assertEqual(raised.exception._watch_market_diagnostic["capacity_state"], "shortfall")
+        self.assertEqual(raised.exception._relay_failure["stage"], "watch_market_quote")
         self.assertEqual(self.broker._watch_quotes, {})
 
     async def test_cancelled_watch_quote_does_not_publish_cache_data(self):

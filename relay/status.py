@@ -20,6 +20,7 @@ _FAILURE_STAGES = frozenset({
     "execution", "planning", "snapshot", "quote", "contract_resolution",
     "source_verification", "order_reservation", "submission", "result_recording",
     "recovery", "expiry", "stop", "stop_submission", "reconciliation", "watch_preparation",
+    "watch_market_refresh", "watch_market_quote",
     "preflight", "review", "dispatch_guard", "placement", "response_validation", "cancellation",
     "interpretation", "worker", "discovery", "expiry_session", "monitor_poll", "monitor_evaluation",
     "position_reconciliation",
