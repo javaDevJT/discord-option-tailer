@@ -14,6 +14,7 @@ from relay.broker import BrokerError, BrokerPreflightHold, _contract_key
 from relay.core import Engine, Store, canonical_contract
 from relay.ingest import normalize
 from relay.recovery import RecoveryEvaluator
+from relay.watch import WatchEntries
 from tests import test_broker_live as broker_fixtures
 from tests.test_core import Broker, Interpreter
 
@@ -99,6 +100,44 @@ class WatchBrokerChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception._watch_market_diagnostic["capacity_state"], "shortfall")
         self.assertEqual(raised.exception._relay_failure["stage"], "watch_market_quote")
         self.assertEqual(self.broker._watch_quotes, {})
+
+    async def test_watch_refresh_deadline_preserves_broker_timeout_evidence(self):
+        await self.broker.prewarm_entry(self.contract)
+        watches = WatchEntries(Mock(broker=self.broker, clock=lambda: self.now))
+        budget = self.broker._request_budget()
+
+        async def stalled_call(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        session_call = AsyncMock(side_effect=stalled_call)
+        self.broker.session = Mock(call_tool=session_call)
+
+        async def read_quotes(option_ids):
+            await self.broker._call_tool("get_option_quotes", {"instrument_ids": option_ids})
+
+        self.broker._raw_watch_quotes = read_quotes
+        for capacity, expected_calls in (("shortfall", 0), ("admitted_or_concurrent", 1)):
+            with (
+                self.subTest(capacity=capacity),
+                patch.object(watches, "_current", return_value=True),
+                patch.object(self.broker, "_schedule_watch_account_snapshot", return_value="cached"),
+                patch("relay.watch.WATCH_REFRESH_TIMEOUT_SECONDS", .05),
+            ):
+                budget.cooldown_until = budget.clock() + (0 if expected_calls else 10)
+                entry = {"contract": self.contract, "hot_until": time.monotonic() + 10,
+                         "market_polled_at": 0, "market_success_at": 0}
+
+                await watches._refresh_market(entry)
+
+                self.assertEqual(session_call.await_count, expected_calls)
+                diagnostic = entry["market_diagnostic"]
+                self.assertEqual(diagnostic["state"], "failed")
+                self.assertEqual(diagnostic["deadline_seconds"], .05)
+                self.assertEqual(diagnostic["capacity_state"], capacity)
+                self.assertEqual(diagnostic["request_budget"]["background_calls"], expected_calls)
+                self.assertTrue(any(cause.get("tool") == "get_option_quotes"
+                                    for cause in diagnostic["failure"]["causes"]))
+                self.assertEqual(self.broker._watch_quotes, {})
 
     async def test_cancelled_watch_quote_does_not_publish_cache_data(self):
         await self.broker.prewarm_entry(self.contract)

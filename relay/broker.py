@@ -2525,21 +2525,27 @@ class RobinhoodBroker(RobinhoodMCP):
                     try:
                         quotes = await asyncio.wait_for(
                             quote_task, timeout=_WATCH_QUOTE_REFRESH_DEADLINE_SECONDS)
-                    except asyncio.TimeoutError:
+                    except (asyncio.TimeoutError, asyncio.CancelledError) as failure:
                         budget_after = await budget.stats()
                         not_admitted = (
                             budget_after["total_calls"] == budget_before["total_calls"]
                             and budget_after["background_calls"] == budget_before["background_calls"]
                         )
-                        error = BrokerError("Watch quote batch exceeded its deadline")
+                        cancelled = isinstance(failure, asyncio.CancelledError)
+                        error = failure if cancelled else BrokerError("Watch quote batch exceeded its deadline")
                         error._watch_market_diagnostic = {
-                            "deadline_seconds": _WATCH_QUOTE_REFRESH_DEADLINE_SECONDS,
                             "capacity_state": "shortfall" if not_admitted else "admitted_or_concurrent",
                             "request_budget": budget_after, "batch_size": len(contracts),
                             "batch_limit": batch_limit,
                         }
+                        # The enclosing watch deadline can fire before the quote timer.
+                        # Preserve quote context without turning shutdown into a failure.
+                        if cancelled:
+                            _annotate_failure_safely(error, stage="watch_market_quote", tool="get_option_quotes")
+                            raise
+                        error._watch_market_diagnostic["deadline_seconds"] = _WATCH_QUOTE_REFRESH_DEADLINE_SECONDS
                         _annotate_failure_safely(
-                            error, stage="watch_market_quote",
+                            error, stage="watch_market_quote", tool="get_option_quotes",
                             code="rate_limited" if not_admitted else "timeout")
                         raise error from None
 

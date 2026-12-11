@@ -296,6 +296,8 @@ class WatchEntries:
                           duration_seconds=round(completed - started, 6))
         _, diagnostic["failure"] = execution_failure(error, stage="watch_market_refresh")
         details = getattr(error, "_watch_market_diagnostic", None)
+        if isinstance(error, TimeoutError) and isinstance(error.__cause__, asyncio.CancelledError):
+            details = getattr(error.__cause__, "_watch_market_diagnostic", details)
         if isinstance(details, dict):
             for key in ("deadline_seconds", "capacity_state", "request_budget", "batch_size", "batch_limit"):
                 if key in details:
