@@ -1,4 +1,4 @@
-FROM golang:1.27.3-bookworm@sha256:dc0963f32053e4bc451d24d87e3892d42d01021b61f093e98eb95c0352bb84b0 AS otel-collector
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS otel-collector
 ENV GOTOOLCHAIN=local GOMAXPROCS=4
 RUN --mount=type=cache,target=/go/pkg/mod,id=relay-collector-modules \
     --mount=type=cache,target=/root/.cache/go-build,id=relay-collector-build \
