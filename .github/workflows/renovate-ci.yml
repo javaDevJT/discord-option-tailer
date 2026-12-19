@@ -52,7 +52,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.scope.outputs.setup == 'true'
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           package-manager-cache: false
       - name: Validate the Renovate configuration
         if: steps.scope.outputs.setup == 'true'
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: steps.scope.outputs.deps == 'true'
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: steps.scope.outputs.deps == 'true'
