@@ -49,7 +49,7 @@ jobs:
           report_path: ${{ runner.temp }}/gitleaks-report.json
           policy_profile: event-range
           findings_gate: step
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.scope.outputs.setup == 'true'
         with:
           node-version: '24.24.0'
@@ -57,7 +57,7 @@ jobs:
       - name: Validate the Renovate configuration
         if: steps.scope.outputs.setup == 'true'
         run: npx --yes --package renovate@45.1.2 -- renovate-config-validator --strict
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.scope.outputs.deps == 'true'
         with:
           node-version: '24.24.0'
