@@ -4,16 +4,12 @@
     "config:recommended"
   ],
   "timezone": "America/Puerto_Rico",
-  "schedule": [
-    "* 0-4 * * *"
-  ],
   "automergeSchedule": [
     "* 0-4 * * *"
   ],
-  "updateNotScheduled": false,
-  "prConcurrentLimit": 2,
-  "prHourlyLimit": 1,
-  "commitHourlyLimit": 2,
+  "prConcurrentLimit": 0,
+  "prHourlyLimit": 0,
+  "commitHourlyLimit": 0,
   "minimumReleaseAge": "1 day",
   "platformAutomerge": false,
   "automergeType": "pr",
