@@ -52,7 +52,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       - name: Install test dependencies
         run: python -m pip install -e '.[browser,robinhood,discord,telemetry,telemetry-test]'
@@ -123,7 +123,7 @@ jobs:
       - name: Set up Python for security and release checks
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       - name: Resolve latest stable Codex CLI version
         id: codex_cli
@@ -266,7 +266,7 @@ jobs:
       - name: Set up Python for release checks
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       - name: Validate candidate artifact identity
         shell: bash
@@ -401,7 +401,7 @@ jobs:
       - name: Set up Python for bounded cleanup
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.15'
       - name: Delete non-retained current-run artifacts
         env:
           GH_TOKEN: ${{ github.token }}

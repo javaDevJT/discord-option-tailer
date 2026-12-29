@@ -65,7 +65,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: steps.scope.outputs.deps == 'true'
         with:
-          python-version: '3.11'
+          python-version: '3.15'
       - name: Install test dependencies and run JavaScript checks
         if: steps.scope.outputs.deps == 'true'
         run: |
